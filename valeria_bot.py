@@ -128,49 +128,64 @@ class AttendedView(discord.ui.View):
             await sb("PATCH", f"{TABLE}?id=eq.{self.appt_id}", json={"status": "attended"})
 
 # ── /agendar (menú de botones) ─────────────────────────────────────────
-# Horas disponibles por defecto (puedes editarlas). Se muestran como botones.
 HORAS_DISPONIBLES = ["10:30 AM", "11:30 AM", "2:00 PM", "3:00 PM", "4:00 PM"]
+DIAS_ES = ["Lunes","Martes","Miércoles","Jueves","Viernes","Sábado","Domingo"]
+DIAS_ABR = ["Lun","Mar","Mié","Jue","Vie","Sáb","Dom"]
 
-def _dias_proximos(n=7):
-    """[(etiqueta, date)] para los próximos n días, empezando hoy."""
-    dias_es = ["Lun","Mar","Mié","Jue","Vie","Sáb","Dom"]
+def _dias_proximos(n=14):
     hoy = datetime.now(VET).date()
     out = []
     for i in range(n):
         d = hoy + timedelta(days=i)
         if i == 0: etq = "Hoy"
         elif i == 1: etq = "Mañana"
-        else: etq = f"{dias_es[d.weekday()]} {d.day}"
+        else: etq = f"{DIAS_ABR[d.weekday()]} {d.day}/{d.month}"
         out.append((etq, d))
     return out
+
+async def _crear_cita(interaction, d, hora, paciente):
+    when = parse_when(d.strftime("%d/%m/%Y"), hora)
+    if not when:
+        await interaction.response.edit_message(content="⚠️ No entendí la hora. Usa algo como **5:30 PM**.", view=None); return
+    if when < datetime.now(VET) - timedelta(minutes=1):
+        await interaction.response.edit_message(content="⚠️ Esa fecha/hora ya pasó.", view=None); return
+    res = await add_appt(paciente.display_name, paciente.id, when, interaction.user.display_name)
+    if res is None:
+        await interaction.response.edit_message(content="❌ No pude guardar la cita. Intenta de nuevo.", view=None); return
+    await interaction.response.edit_message(
+        content=(f"✅ **Cita agendada**\n**Paciente:** {paciente.mention}\n"
+                 f"**Cuándo:** {fmt_full(when)} VET\n\n"
+                 f"El bot le avisará 4 horas antes y a la hora exacta."), view=None)
 
 class PacienteSelect(discord.ui.UserSelect):
     def __init__(self, d, hora):
         super().__init__(placeholder="Elige al paciente", min_values=1, max_values=1)
         self.d = d; self.hora = hora
     async def callback(self, interaction: discord.Interaction):
-        paciente = self.values[0]
-        when = parse_when(self.d.strftime("%d/%m/%Y"), self.hora)
-        if not when:
-            await interaction.response.edit_message(content="⚠️ Error con la fecha/hora.", view=None); return
-        res = await add_appt(paciente.display_name, paciente.id, when, interaction.user.display_name)
-        if res is None:
-            await interaction.response.edit_message(content="❌ No pude guardar la cita. Intenta de nuevo.", view=None); return
-        await interaction.response.edit_message(
-            content=(f"✅ **Cita agendada**\n**Paciente:** {paciente.mention}\n"
-                     f"**Cuándo:** {fmt_full(when)} VET\n\n"
-                     f"El bot le avisará 4 horas antes y a la hora exacta."), view=None)
+        await _crear_cita(interaction, self.d, self.hora, self.values[0])
 
 class PacienteView(discord.ui.View):
     def __init__(self, d, hora):
-        super().__init__(timeout=180)
-        self.add_item(PacienteSelect(d, hora))
+        super().__init__(timeout=300); self.add_item(PacienteSelect(d, hora))
+
+class HoraManualModal(discord.ui.Modal, title="Hora manual"):
+    hora = discord.ui.TextInput(label="¿A qué hora? (ej. 5:30 PM)", placeholder="5:30 PM", max_length=12)
+    def __init__(self, d):
+        super().__init__(); self.d = d
+    async def on_submit(self, interaction: discord.Interaction):
+        val = str(self.hora.value)
+        if not parse_when(self.d.strftime("%d/%m/%Y"), val):
+            await interaction.response.edit_message(content="⚠️ No entendí esa hora. Vuelve a abrir /agendar y escríbela como **5:30 PM**.", view=None); return
+        await interaction.response.edit_message(
+            content=f"**{self.d.strftime('%d/%m/%Y')}** a las **{val}** — ¿a quién atiendes?",
+            view=PacienteView(self.d, val))
 
 class HoraView(discord.ui.View):
     def __init__(self, d):
-        super().__init__(timeout=180); self.d = d
+        super().__init__(timeout=300); self.d = d
         for h in HORAS_DISPONIBLES:
             self.add_item(self._boton(h))
+        self.add_item(self._otra())
     def _boton(self, hora):
         b = discord.ui.Button(label=hora, style=discord.ButtonStyle.primary)
         async def cb(interaction: discord.Interaction):
@@ -179,20 +194,32 @@ class HoraView(discord.ui.View):
                 view=PacienteView(self.d, hora))
         b.callback = cb
         return b
+    def _otra(self):
+        b = discord.ui.Button(label="✏️ Otra hora", style=discord.ButtonStyle.secondary)
+        async def cb(interaction: discord.Interaction):
+            await interaction.response.send_modal(HoraManualModal(self.d))
+        b.callback = cb
+        return b
+
+class DiaSelect(discord.ui.Select):
+    def __init__(self):
+        dias = _dias_proximos(14)
+        opts = []
+        for etq, d in dias:
+            nombre_dia = DIAS_ES[d.weekday()]
+            opts.append(discord.SelectOption(label=etq, value=d.strftime("%Y-%m-%d"),
+                                             description=f"{nombre_dia} {d.day}/{d.month}/{d.year}"))
+        super().__init__(placeholder="Elige el día (hasta 2 semanas)", options=opts[:25], min_values=1, max_values=1)
+    async def callback(self, interaction: discord.Interaction):
+        y,m,dd = map(int, self.values[0].split("-"))
+        d = date(y,m,dd)
+        await interaction.response.edit_message(
+            content=f"Día **{d.strftime('%d/%m/%Y')}**. ¿A qué hora?",
+            view=HoraView(d))
 
 class DiaView(discord.ui.View):
     def __init__(self):
-        super().__init__(timeout=180)
-        for etq, d in _dias_proximos(7):
-            self.add_item(self._boton(etq, d))
-    def _boton(self, etq, d):
-        b = discord.ui.Button(label=etq, style=discord.ButtonStyle.secondary)
-        async def cb(interaction: discord.Interaction):
-            await interaction.response.edit_message(
-                content=f"Día **{etq}** ({d.strftime('%d/%m')}). ¿A qué hora?",
-                view=HoraView(d))
-        b.callback = cb
-        return b
+        super().__init__(timeout=300); self.add_item(DiaSelect())
 
 @bot.tree.command(name="agendar", description="Agendar una sesión (elige día, hora y paciente)")
 @ADMIN
