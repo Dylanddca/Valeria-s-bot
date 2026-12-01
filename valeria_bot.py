@@ -258,29 +258,43 @@ async def _err(interaction, error):
     except Exception: pass
 
 # ── RECORDATORIOS (cada minuto) ────────────────────────────────────────
+def _parse_when(raw):
+    """Convierte la fecha de Supabase a datetime con zona UTC, pase lo que pase."""
+    dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=ZoneInfo("UTC"))
+    return dt.astimezone(ZoneInfo("UTC"))
+
 @tasks.loop(minutes=1)
 async def scheduler():
     try: appts = await list_appts()
-    except Exception as e: print(f"[LOOP] {e}"); return
+    except Exception as e: print(f"[LOOP] error leyendo citas: {e}"); return
     guild = bot.get_guild(GUILD_ID)
     if not guild: print("[BOT] servidor no encontrado"); return
     now = datetime.now(ZoneInfo("UTC"))
     for a in appts:
-        when = datetime.fromisoformat(a["when_vet"])
-        diff = (when - now).total_seconds() / 60.0
+        try:
+            when = _parse_when(a["when_vet"])
+        except Exception as e:
+            print(f"[LOOP] fecha inválida en cita {a.get('id')}: {e}"); continue
+        diff = (when - now).total_seconds() / 60.0   # minutos que faltan (negativo si ya pasó)
         member = guild.get_member(int(a["patient_discord_id"]))
-        # 4 h antes
-        if 0 <= diff - REMINDER_HOURS_BEFORE*60 < 1 and not a.get("reminder_4h_sent"):
+        # Aviso "antes": cuando falta <= 1 hora (y aún no es la hora). Ventana amplia para no perderlo.
+        mins_before = REMINDER_HOURS_BEFORE * 60
+        if (0 < diff <= mins_before + 0.5) and not a.get("reminder_4h_sent"):
             if member: await dm(member, msg_antes(fmt_time(when)))
-            else: print(f"[AVISO] miembro {a['patient_discord_id']} no está en el server (4h, {a['patient_name']})")
+            else: print(f"[AVISO] miembro {a['patient_discord_id']} no está en el server (antes, {a['patient_name']})")
             await mark_sent(a["id"], "reminder_4h_sent")
-        # a la hora
-        if 0 <= diff < 1 and not a.get("reminder_start_sent"):
+        # Aviso "a la hora": desde la hora exacta hasta 10 min después (por si el loop se retrasó).
+        if (-10 <= diff <= 0.5) and not a.get("reminder_start_sent"):
             if member: await dm(member, MSG_START)
             else: print(f"[AVISO] miembro {a['patient_discord_id']} no está en el server (inicio, {a['patient_name']})")
-            for th in therapists(guild):
+            ths = therapists(guild)
+            if not ths: print(f"[AVISO] sin Therapists para avisar (cita {a['patient_name']})")
+            for th in ths:
                 await dm(th, msg_therapist(a["patient_name"]), view=AttendedView(a["patient_name"], a["id"]))
             await mark_sent(a["id"], "reminder_start_sent")
+            print(f"[OK] avisos enviados para {a['patient_name']} ({fmt_full(when)})")
 
 @scheduler.before_loop
 async def _w(): await bot.wait_until_ready()
