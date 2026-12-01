@@ -10,7 +10,7 @@
 # ║   · 4 h antes → DM a la persona                                      ║
 # ║   · a la hora → DM a la persona (waiting room) + aviso a Therapists  ║
 # ╚══════════════════════════════════════════════════════════════════════╝
-import os, aiohttp
+import os, asyncio, aiohttp
 from datetime import datetime, timedelta, date, time
 from zoneinfo import ZoneInfo
 
@@ -269,6 +269,7 @@ def _parse_when(raw):
 async def scheduler():
     try: appts = await list_appts()
     except Exception as e: print(f"[LOOP] error leyendo citas: {e}"); return
+    if appts: print(f"[LOOP] revisando {len(appts)} cita(s)")
     guild = bot.get_guild(GUILD_ID)
     if not guild: print("[BOT] servidor no encontrado"); return
     now = datetime.now(ZoneInfo("UTC"))
@@ -279,6 +280,9 @@ async def scheduler():
             print(f"[LOOP] fecha inválida en cita {a.get('id')}: {e}"); continue
         diff = (when - now).total_seconds() / 60.0   # minutos que faltan (negativo si ya pasó)
         member = guild.get_member(int(a["patient_discord_id"]))
+        if member is None:
+            try: member = await guild.fetch_member(int(a["patient_discord_id"]))
+            except Exception: member = None
         # Aviso "antes": cuando falta <= 1 hora (y aún no es la hora). Ventana amplia para no perderlo.
         mins_before = REMINDER_HOURS_BEFORE * 60
         if (0 < diff <= mins_before + 0.5) and not a.get("reminder_4h_sent"):
@@ -302,12 +306,19 @@ async def _w(): await bot.wait_until_ready()
 @bot.event
 async def on_ready():
     print(f"Valeria's Bot conectado como {bot.user}")
+    # Arranca el loop PRIMERO, pase lo que pase con la carga de miembros.
+    if not scheduler.is_running():
+        scheduler.start()
+        print("[BOT] loop de recordatorios iniciado")
+    # Cargar miembros con límite de tiempo, para que no congele el bot.
     g = bot.get_guild(GUILD_ID)
     if g:
-        try: await g.chunk(); print(f"[BOT] miembros cargados: {len(g.members)}/{g.member_count}")
-        except Exception as e: print(f"[BOT] chunk falló: {e}")
+        try:
+            await asyncio.wait_for(g.chunk(), timeout=30)
+            print(f"[BOT] miembros cargados: {len(g.members)}/{g.member_count}")
+        except Exception as e:
+            print(f"[BOT] no pude cargar la lista completa de miembros ({e}); seguiré igual")
     else:
         print("[BOT] ⚠️ no encuentro el servidor (revisa GUILD_ID o que el bot esté dentro)")
-    if not scheduler.is_running(): scheduler.start()
 
 bot.run(TOKEN)
