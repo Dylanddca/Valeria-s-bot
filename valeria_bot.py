@@ -56,10 +56,9 @@ async def add_appt(name, discord_id, when_dt, by):
         "created_by": by, "status": "scheduled"})
 
 async def list_appts(upcoming_only=True):
+    # No filtramos por fecha en la URL (el '+' de la zona horaria rompe la query).
+    # Traemos todas las agendadas y el loop decide por hora. Son pocas, no pesa.
     q = f"{TABLE}?status=eq.scheduled&order=when_vet.asc"
-    if upcoming_only:
-        now = datetime.now(ZoneInfo("UTC")).isoformat()
-        q += f"&when_vet=gte.{now}"
     return await sb("GET", q) or []
 
 async def cancel_appt(appt_id):
