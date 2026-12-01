@@ -23,7 +23,7 @@ TOKEN             = os.environ["VALERIA_BOT_TOKEN"]
 GUILD_ID          = 1498414113703989258
 VET               = ZoneInfo("America/Caracas")
 THERAPIST_ROLE_ID = 1573830639612854362
-REMINDER_HOURS_BEFORE = 4
+REMINDER_HOURS_BEFORE = 1
 
 # Supabase (la misma base del Hub)
 SB_URL = os.environ.get("SUPABASE_URL", "https://rmxsfdymzuuulgcxxozl.supabase.co")
@@ -32,8 +32,7 @@ SBH = {"apikey": SB_KEY, "Authorization": f"Bearer {SB_KEY}", "Content-Type": "a
 TABLE = "therapy_appointments"
 
 # ── MENSAJES ───────────────────────────────────────────────────────────
-def msg_4h(h): return (f"¡Hola! Este mensaje es para recordarte que hoy es nuestra sesión "
-                       f"de terapia a las {h} VET (venezuela time) 🩷\nTe espero en tu lugar seguro ✨")
+def msg_antes(h): return (f"¡Hola! Este mensaje es para recordarte que falta una hora para nuestra sesión de terapia, a las {h} VET (venezuela time) 🩷\nTe espero en tu lugar seguro ✨")
 MSG_START = "¡Ya estamos por iniciar! Es momento de ingresar en el waiting room 👀\nTe espero 🩷"
 def msg_therapist(n): return f"Ya es la hora de atender a **{n}**."
 
@@ -155,7 +154,7 @@ async def _crear_cita(interaction, d, hora, paciente):
     await interaction.response.edit_message(
         content=(f"✅ **Cita agendada**\n**Paciente:** {paciente.mention}\n"
                  f"**Cuándo:** {fmt_full(when)} VET\n\n"
-                 f"El bot le avisará 4 horas antes y a la hora exacta."), view=None)
+                 f"El bot le avisará 1 hora antes y a la hora exacta."), view=None)
 
 class PacienteSelect(discord.ui.UserSelect):
     def __init__(self, d, hora):
@@ -272,7 +271,7 @@ async def scheduler():
         member = guild.get_member(int(a["patient_discord_id"]))
         # 4 h antes
         if 0 <= diff - REMINDER_HOURS_BEFORE*60 < 1 and not a.get("reminder_4h_sent"):
-            if member: await dm(member, msg_4h(fmt_time(when)))
+            if member: await dm(member, msg_antes(fmt_time(when)))
             else: print(f"[AVISO] miembro {a['patient_discord_id']} no está en el server (4h, {a['patient_name']})")
             await mark_sent(a["id"], "reminder_4h_sent")
         # a la hora
